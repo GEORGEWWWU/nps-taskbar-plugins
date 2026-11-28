@@ -215,6 +215,7 @@ internal sealed class TaskbarHost : IDisposable
             style = 0,
             lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProcDelegate),
             hInstance = Native.GetModuleHandleW(null),
+            hCursor = Native.LoadCursorW(IntPtr.Zero, Native.IDC_ARROW),
             lpszClassName = Marshal.StringToHGlobalUni(WindowClass),
         };
         Native.RegisterClassExW(ref wc);
@@ -585,8 +586,11 @@ internal sealed class TaskbarHost : IDisposable
                     return IntPtr.Zero;
 
                 case Native.WM_SETCURSOR:
-                    // 指到可点的东西上就给手型光标（替代原来那个丑陋的 hover 圆底）
-                    if (SetHandCursorIfOverButton(hwnd)) return new IntPtr(1);
+                    if ((lParam.ToInt64() & 0xFFFF) == 1)
+                    {
+                        SetWidgetCursor(hwnd);
+                        return new IntPtr(1);
+                    }
                     break;
 
                 case Native.WM_MOUSEMOVE:
@@ -735,23 +739,21 @@ internal sealed class TaskbarHost : IDisposable
         return changed;
     }
 
-    /// <summary>光标是否停在可点区域上；是的话换成手型并吃掉这条 WM_SETCURSOR。</summary>
-    private bool SetHandCursorIfOverButton(IntPtr hwnd)
+    /// <summary>每次进入客户区都显式设置光标，避免继承任务栏父窗口的忙碌光标。</summary>
+    private void SetWidgetCursor(IntPtr hwnd)
     {
+        var cursor = Native.IDC_ARROW;
         try
         {
-            if (!Native.GetCursorPos(out var pt)) return false;
-            if (!Native.ScreenToClient(hwnd, ref pt)) return false;
-
-            string? action = _layout.HitTest(pt.X, pt.Y);
-            if (action is "prev" or "playpause" or "next" or "cover" or "notice")
+            if (Native.GetCursorPos(out var pt) && Native.ScreenToClient(hwnd, ref pt))
             {
-                Native.SetCursor(Native.LoadCursorW(IntPtr.Zero, Native.IDC_HAND));
-                return true;
+                string? action = _layout.HitTest(pt.X, pt.Y);
+                if (action is "prev" or "playpause" or "next" or "cover" or "notice")
+                    cursor = Native.IDC_HAND;
             }
         }
         catch { }
-        return false;
+        Native.SetCursor(Native.LoadCursorW(IntPtr.Zero, cursor));
     }
 
     private void OnLeftClick(IntPtr hwnd, IntPtr lParam)    {

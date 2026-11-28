@@ -310,6 +310,7 @@ internal static class Native
     // ---- 光标 ----
 
     internal static readonly IntPtr IDC_HAND = new IntPtr(32649);
+    internal static readonly IntPtr IDC_ARROW = new IntPtr(32512);
 
     [DllImport("user32.dll", SetLastError = true)]
     internal static extern IntPtr SetCursor(IntPtr hCursor);

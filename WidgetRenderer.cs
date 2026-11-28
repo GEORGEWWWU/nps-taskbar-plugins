@@ -204,11 +204,11 @@ internal static class WidgetRenderer
         plan.NeedsScroll = false;
         plan.Line2 = default;
         plan.TimeSize = MathF.Max(11f, MathF.Round(plan.H * 0.54f, 1));
-        plan.DateSize = MathF.Max(9f, MathF.Round(plan.H * 0.34f, 1));
+        plan.DateSize = plan.TimeSize;
 
         // 一律走逐 run 兜底测量：日期 / 星期在不同区域设置下可能是任意文字
         float timeW = FontFallback.Measure(TimeText(), PluginFont.SemiBold, plan.TimeSize);
-        float dateW = FontFallback.Measure(DateText(), PluginFont.Normal, plan.DateSize);
+        float dateW = FontFallback.Measure(DateText(), PluginFont.SemiBold, plan.DateSize);
 
         plan.InfoWidth = timeW + 8f + dateW;
         plan.W = Pad * 2f + plan.InfoWidth;
@@ -339,7 +339,7 @@ internal static class WidgetRenderer
 
         x += timeW + 8f * scale;
         paint.TextSize = plan.DateSize * scale;
-        paint.Typeface = PluginFont.Normal;
+        paint.Typeface = PluginFont.SemiBold;
         FontFallback.Draw(canvas, DateText(), x, BaselineFor(paint, cy), paint, sub, 255);
     }
 
@@ -783,7 +783,9 @@ internal static class WidgetRenderer
         {
             var dtf = CultureInfo.CurrentCulture.DateTimeFormat;
             string md = now.ToString(dtf.MonthDayPattern, CultureInfo.CurrentCulture);
-            string week = dtf.GetShortestDayName(now.DayOfWeek);
+            string week = CultureInfo.CurrentCulture.TwoLetterISOLanguageName == "zh"
+                ? Week(now.DayOfWeek)
+                : dtf.GetAbbreviatedDayName(now.DayOfWeek);
             if (!string.IsNullOrEmpty(md))
                 return string.IsNullOrEmpty(week) ? md : md + " " + week;
         }
