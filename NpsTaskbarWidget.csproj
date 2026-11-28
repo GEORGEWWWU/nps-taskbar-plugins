@@ -1,0 +1,92 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    NPS 任务栏组件（FluentFlyout 式）
+
+    定位：NotchPeninsula 的第三方插件 dll。
+      * 产物是一个 dll，放进 NPS 的 plugins 目录即可（本工程刻意不带
+        InstallToHostPlugins 目标，不自动往宿主目录里塞东西）。
+      * 目标框架必须与宿主逐字一致，否则宿主加载不了。
+      * 依赖（NotchPeninsula / SkiaSharp）在运行时都由宿主已加载的程序集提供，
+        所以单文件 dll 就能跑。
+
+    ⚠ 与宿主的版本兼容（这块踩过坑，别改回去）
+
+      .NET 解析程序集引用时**只允许往高版本滚动，不能往低版本回退**：
+      插件 IL 里写死的 `NotchPeninsula, Version=X` 必须 ≤ 宿主实际的 AssemblyVersion，
+      否则宿主在 `asm.GetTypes()` 阶段直接抛 FileNotFoundException —— 日志里就是那句
+      「类型加载失败: Could not load file or assembly 'NotchPeninsula, Version=1.9.6.0'」。
+      宿主每发一版都会改 csproj 的 <Version>，所以**绝不能**用 ProjectReference 引宿主：
+      那会把当次编译时的宿主版本号烧进 dll，宿主一升级 / 一降级就加载失败。
+
+      做法：引用 refs\NotchPeninsula.ref.dll —— 宿主的**参考程序集**（无 IL，只有 API），
+      AssemblyVersion 固定成 0.0.0.0。请求 0.0.0.0 对任何宿主版本都成立（0 ≤ 任何版本），
+      于是插件对 NPS 往前 / 往后都能用；宿主 PluginApi 有新增成员时再刷一次即可：
+          dotnet build -t:RefreshHostRef
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <OutputType>Library</OutputType>
+    <AssemblyName>NpsTaskbarWidget</AssemblyName>
+    <RootNamespace>NpsTaskbarWidget</RootNamespace>
+    <Version>1.3.3</Version>
+    <Authors>Ryenryen</Authors>
+    <Company>Ryenryen</Company>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Platforms>AnyCPU</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <!-- 宿主是 WinExe（UseWPF/UseWindowsForms）；本插件只用 Win32 + SkiaSharp -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <DebugType>none</DebugType>
+
+    <!-- 宿主参考程序集（refs\NotchPeninsula.ref.dll）的来源，见目标 RefreshHostRef -->
+    <HostProject>$(MSBuildThisFileDirectory)..\..\NotchPeninsula\NotchPeninsula.csproj</HostProject>
+    <HostTfm>net10.0-windows10.0.19041.0</HostTfm>
+    <HostRefAssemblyVersion>0.0.0.0</HostRefAssemblyVersion>
+    <HostRefPath>$(MSBuildThisFileDirectory)refs\NotchPeninsula.ref.dll</HostRefPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 宿主 API：编译期只看这份固定版本的参考程序集，运行时用宿主已加载的那一份 -->
+    <Reference Include="NotchPeninsula">
+      <HintPath>refs\NotchPeninsula.ref.dll</HintPath>
+      <Private>false</Private>
+      <SpecificVersion>false</SpecificVersion>
+    </Reference>
+
+    <!-- SkiaSharp 之前是经宿主工程传递过来的。改成 PackageReference 后
+         ExcludeAssets=runtime 保证**只用于编译**，不会往输出目录拷 dll ——
+         运行时用的始终是宿主已加载的那一份（单文件 dll 才成立）。 -->
+    <PackageReference Include="SkiaSharp" Version="2.88.8" ExcludeAssets="runtime" />
+  </ItemGroup>
+
+  <!-- ref 缺失时给一句能照做的提示，别让报错停在「找不到类型 SKCanvas」 -->
+  <Target Name="EnsureHostRef" BeforeTargets="CoreCompile">
+    <Error Condition="!Exists('$(HostRefPath)')"
+           Text="缺少 refs\NotchPeninsula.ref.dll（宿主参考程序集）。请先执行：dotnet build -t:RefreshHostRef" />
+  </Target>
+
+  <!--
+    手动刷新宿主参考程序集（宿主 PluginApi 变动后跑一次，然后把 refs\NotchPeninsula.ref.dll 一起提交）：
+        dotnet build -t:RefreshHostRef
+
+    用独立配置名 HostRef + 固定 AssemblyVersion 构建宿主，所以不会碰宿主的
+    Release / Debug / PluginRelease 产物；只把生成好的「参考程序集」抄进 refs\。
+  -->
+  <Target Name="RefreshHostRef">
+    <MSBuild Projects="$(HostProject)" Targets="Build"
+             Properties="Configuration=HostRef;AssemblyVersion=$(HostRefAssemblyVersion);UseAppHost=false" />
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\..\NotchPeninsula\obj\HostRef\$(HostTfm)\ref\NotchPeninsula.dll"
+          DestinationFiles="$(HostRefPath)"
+          SkipUnchangedFiles="false" />
+    <Message Importance="high" Text="已刷新 $(HostRefPath)（AssemblyVersion=$(HostRefAssemblyVersion)）" />
+
+    <!-- HostRef 只是个「取参考程序集」的临时配置，产物不留在宿主目录里 -->
+    <RemoveDir Directories="$(MSBuildThisFileDirectory)..\..\NotchPeninsula\bin\HostRef;$(MSBuildThisFileDirectory)..\..\NotchPeninsula\obj\HostRef"
+               ContinueOnError="true" />
+  </Target>
+
+</Project>

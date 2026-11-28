@@ -1,0 +1,17 @@
+# 构建产物（dist/ 里放的是可直接使用的 dll，刻意纳入版本管理）
+bin/
+obj/
+
+# 编辑器 / 用户级
+.vs/
+*.user
+*.suo
+
+# 本地工具数据（改代码时生成，不上传）—— 与 NotchPeninsula 仓库同一口径
+.workbuddy
+.workbuddy/
+.workbuddy-ai
+.workbuddy-ai/
+.codebuddy/
+.claude/
+.cursor/
