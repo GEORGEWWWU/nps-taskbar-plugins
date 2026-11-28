@@ -18,6 +18,18 @@ internal sealed class FrameLayout
 
     public void Add(SKRect rect, string action) => Hits.Add(new HitInfo(rect, action));
 
+    public void Transform(bool vertical, float height, float offset)
+    {
+        for (int i = 0; i < Hits.Count; i++)
+        {
+            var hit = Hits[i];
+            var r = hit.Rect;
+            Hits[i] = hit with { Rect = vertical
+                ? new SKRect(height - r.Bottom, r.Left + offset, height - r.Top, r.Right + offset)
+                : new SKRect(r.Left + offset, r.Top, r.Right + offset, r.Bottom) };
+        }
+    }
+
     /// <summary>后加入的优先（小按钮压在封面之上）。</summary>
     public string? HitTest(float x, float y)
     {
@@ -278,21 +290,23 @@ internal static class WidgetRenderer
     // ---------------- 绘制 ----------------
 
     public static void Draw(SKCanvas canvas, Plan plan, Snapshot snap, float scale, bool vertical,
-                            FrameLayout layout, string? hovered, bool mouseOver)
+                            FrameLayout? layout, string? hovered, bool mouseOver,
+                            byte opacity = 255, float offset = 0f)
     {
-        layout.Clear();
+        layout?.Clear();
 
         float w = plan.W * scale;
         float h = plan.H * scale;
         float r = MathF.Min(9f, plan.H / 2f) * scale;
 
         // 竖排任务栏：把内容整体顺时针转 90° 塞进 (h × w) 的画布
+        canvas.Save();
         if (vertical)
         {
-            canvas.Save();
-            canvas.Translate(h, 0f);
+            canvas.Translate(h, offset);
             canvas.RotateDegrees(90f);
         }
+        else canvas.Translate(offset, 0f);
 
         var light = Theme.IsLight();
         var fg = light ? new SKColor(20, 20, 20) : new SKColor(246, 246, 246);
@@ -304,30 +318,34 @@ internal static class WidgetRenderer
         if (mouseOver)
         {
             var bg = light ? new SKColor(0, 0, 0, 20) : new SKColor(255, 255, 255, 26);
-            using var bgPaint = new SKPaint { IsAntialias = true, Color = bg };
+            using var bgPaint = new SKPaint { IsAntialias = true, Color = WithOpacity(bg, opacity) };
             canvas.DrawRoundRect(box, r, r, bgPaint);
         }
 
         switch (plan.Mode)
         {
             case Plan.Kind.Standby:
-                DrawStandby(canvas, plan, scale, fg, sub);
+                DrawStandby(canvas, plan, scale, fg, sub, opacity);
                 break;
 
             case Plan.Kind.Notice:
-                DrawNotice(canvas, plan, snap, scale, fg, sub, accent);
-                layout.Add(box, "notice");
+                DrawNotice(canvas, plan, snap, scale, fg, sub, opacity);
+                layout?.Add(box, "notice");
                 break;
 
             default:
-                DrawMedia(canvas, plan, snap, scale, fg, sub, accent, layout, hovered, light);
+                DrawMedia(canvas, plan, snap, scale, fg, sub, accent, layout, hovered, light, opacity);
                 break;
         }
 
-        if (vertical) canvas.Restore();
+        canvas.Restore();
+        if (vertical || offset != 0f) layout?.Transform(vertical, h, offset);
     }
 
-    private static void DrawStandby(SKCanvas canvas, Plan plan, float scale, SKColor fg, SKColor sub)
+    private static SKColor WithOpacity(SKColor color, byte opacity)
+        => color.WithAlpha((byte)((color.Alpha * opacity + 127) / 255));
+
+    private static void DrawStandby(SKCanvas canvas, Plan plan, float scale, SKColor fg, SKColor sub, byte opacity)
     {
         float x = Pad * scale;
         float cy = plan.H * scale / 2f;
@@ -335,17 +353,17 @@ internal static class WidgetRenderer
         using var paint = new SKPaint { IsAntialias = true, TextSize = plan.TimeSize * scale, Typeface = PluginFont.SemiBold, Color = fg };
         string time = TimeText();
         float timeW = FontFallback.Measure(time, PluginFont.SemiBold, paint.TextSize);
-        FontFallback.Draw(canvas, time, x, BaselineFor(paint, cy), paint, fg, 255);
+        FontFallback.Draw(canvas, time, x, BaselineFor(paint, cy), paint, fg, opacity);
 
         x += timeW + 8f * scale;
         paint.TextSize = plan.DateSize * scale;
         paint.Typeface = PluginFont.SemiBold;
-        FontFallback.Draw(canvas, DateText(), x, BaselineFor(paint, cy), paint, sub, 255);
+        FontFallback.Draw(canvas, DateText(), x, BaselineFor(paint, cy), paint, sub, opacity);
     }
 
     private static void DrawMedia(SKCanvas canvas, Plan plan, Snapshot snap, float scale,
                                   SKColor fg, SKColor sub, SKColor accent,
-                                  FrameLayout layout, string? hovered, bool light)
+                                  FrameLayout? layout, string? hovered, bool light, byte opacity)
     {
         var m = snap.Media;
         float pad = Pad * scale;
@@ -357,7 +375,7 @@ internal static class WidgetRenderer
         var coverRect = new SKRect(x, midY - coverSz / 2f, x + coverSz, midY + coverSz / 2f);
         // 按宿主媒体面板的 14 / 54 圆角比例缩放，适配更小的任务栏封面。
         float rc = Math.Clamp(plan.CoverSize * (14f / 54f), 6f, 8f) * scale;
-        using (var placeholder = new SKPaint { IsAntialias = true, Color = light ? new SKColor(0, 0, 0, 24) : new SKColor(255, 255, 255, 28) })
+        using (var placeholder = new SKPaint { IsAntialias = true, Color = WithOpacity(light ? new SKColor(0, 0, 0, 24) : new SKColor(255, 255, 255, 28), opacity) })
             canvas.DrawRoundRect(coverRect, rc, rc, placeholder);
 
         if (m.Cover != null)
@@ -368,15 +386,15 @@ internal static class WidgetRenderer
                 clip.AddRoundRect(coverRect, rc, rc);
                 canvas.ClipPath(clip, SKClipOperation.Intersect, true);
             }
-            using (var imgPaint = new SKPaint { FilterQuality = SKFilterQuality.Medium, IsAntialias = true })
+            using (var imgPaint = new SKPaint { FilterQuality = SKFilterQuality.Medium, IsAntialias = true, Color = SKColors.White.WithAlpha(opacity) })
                 canvas.DrawImage(m.Cover, coverRect, imgPaint);
             canvas.Restore();
         }
         else
         {
-            DrawMusicNote(canvas, coverRect, light ? new SKColor(0, 0, 0, 90) : new SKColor(255, 255, 255, 110));
+            DrawMusicNote(canvas, coverRect, WithOpacity(light ? new SKColor(0, 0, 0, 90) : new SKColor(255, 255, 255, 110), opacity));
         }
-        layout.Add(coverRect, "cover");
+        layout?.Add(coverRect, "cover");
 
         x += coverSz + GapCover * scale;
 
@@ -393,20 +411,20 @@ internal static class WidgetRenderer
             plan.TwoLines ? plan.Line2Size * scale : 0f, sub, fg,
             plan.Line2,
             infoW, reserveSecondLine: plan.Line2Size > 0f,
-            lineGap: m.HasTimeline ? 0.5f : LineGap);
+            lineGap: m.HasTimeline ? 0.5f : LineGap, opacity: opacity);
 
         // ---- 时间轴（很细一条）----
         if (m.HasTimeline)
         {
             var trackRect = new SKRect(x, barTop, x + infoW, coverRect.Bottom);
-            using (var track = new SKPaint { IsAntialias = true, Color = light ? new SKColor(0, 0, 0, 34) : new SKColor(255, 255, 255, 40) })
+            using (var track = new SKPaint { IsAntialias = true, Color = WithOpacity(light ? new SKColor(0, 0, 0, 34) : new SKColor(255, 255, 255, 40), opacity) })
                 canvas.DrawRoundRect(trackRect, barH / 2f, barH / 2f, track);
 
             float ratio = Math.Clamp(m.Progress, 0f, 1f);
             if (ratio > 0.001f)
             {
                 var fillRect = new SKRect(trackRect.Left, trackRect.Top, trackRect.Left + trackRect.Width * ratio, trackRect.Bottom);
-                using var fill = new SKPaint { IsAntialias = true, Color = accent };
+                using var fill = new SKPaint { IsAntialias = true, Color = WithOpacity(accent, opacity) };
                 canvas.DrawRoundRect(fillRect, barH / 2f, barH / 2f, fill);
             }
         }
@@ -419,6 +437,8 @@ internal static class WidgetRenderer
         float by = midY - btn / 2f;
         float step = btn + BtnGap * scale;
 
+        fg = WithOpacity(fg, opacity);
+        accent = WithOpacity(accent, opacity);
         DrawButton(canvas, new SKRect(bx, by, bx + btn, by + btn), "prev", fg, accent, layout, hovered);
         bx += step;
         DrawButton(canvas, new SKRect(bx, by, bx + btn, by + btn), "playpause", fg, accent, layout, hovered, m.IsPlaying);
@@ -427,7 +447,7 @@ internal static class WidgetRenderer
     }
 
     private static void DrawNotice(SKCanvas canvas, Plan plan, Snapshot snap, float scale,
-                                   SKColor fg, SKColor sub, SKColor accent)
+                                   SKColor fg, SKColor sub, byte opacity)
     {
         var n = snap.Notice!;
         float pad = Pad * scale;
@@ -435,27 +455,10 @@ internal static class WidgetRenderer
         float iconSz = plan.NoticeIconSize * scale;
         float x = pad;
 
-        // ---- 左侧图标：始终占位（拿不到图就画个铃铛底），保证左右结构一致 ----
         var iconRect = new SKRect(x, h / 2f - iconSz / 2f, x + iconSz, h / 2f + iconSz / 2f);
-        float irc = 6f * scale;
-        canvas.Save();
-        using (var clip = new SKPath())
-        {
-            clip.AddRoundRect(iconRect, irc, irc);
-            canvas.ClipPath(clip, SKClipOperation.Intersect, true);
-        }
-        if (n.Icon != null)
-        {
-            using var imgPaint = new SKPaint { FilterQuality = SKFilterQuality.Medium, IsAntialias = true };
-            canvas.DrawImage(n.Icon, iconRect, imgPaint);
-        }
-        else
-        {
-            using (var tile = new SKPaint { IsAntialias = true, Color = accent.WithAlpha(54) })
-                canvas.DrawRoundRect(iconRect, irc, irc, tile);
-            DrawBell(canvas, iconRect, accent);
-        }
-        canvas.Restore();
+        using var iconPaint = new SKPaint { FilterQuality = SKFilterQuality.Medium, IsAntialias = true,
+                                           Color = SKColors.White.WithAlpha(opacity) };
+        ToastVisual.Draw(n, canvas, iconRect, iconPaint);
 
         x += iconSz + GapCover * scale;
 
@@ -465,7 +468,7 @@ internal static class WidgetRenderer
             NoticeSender(n), null, sub,
             plan.TwoLines ? plan.Line2Size * scale : 0f, sub, sub,
             plan.TwoLines ? plan.Line2 : default,
-            infoW, allowScroll: false);
+            infoW, allowScroll: false, opacity: opacity);
     }
 
     /// <summary>
@@ -483,7 +486,7 @@ internal static class WidgetRenderer
                                      float size2, SKColor color2, SKColor scanColor,
                                      Line2Spec line2,
                                      float maxWidth, bool allowScroll = true, bool reserveSecondLine = false,
-                                     float lineGap = LineGap)
+                                     float lineGap = LineGap, byte opacity = 255)
     {
         // 共享画笔：本方法每帧都跑（扫光 30fps 时也一样），每次 new 一支画笔是无谓的原生分配。
         // 所有绘制都显式设置 Typeface / Color，不会被上一帧的状态污染。
@@ -536,19 +539,19 @@ internal static class WidgetRenderer
                 if (prefix.Length > 0)
                 {
                     float pw = FontFallback.Measure(prefix, face1, size1);
-                    FontFallback.Draw(canvas, prefix, rect.Left, baseline1, paint, prefixColor, 255);
-                    FontFallback.Draw(canvas, title, rect.Left + pw, baseline1, paint, color1, 255);
+                    FontFallback.Draw(canvas, prefix, rect.Left, baseline1, paint, prefixColor, opacity);
+                    FontFallback.Draw(canvas, title, rect.Left + pw, baseline1, paint, color1, opacity);
                 }
                 else
                 {
-                    FontFallback.Draw(canvas, title, rect.Left, baseline1, paint, color1, 255);
+                    FontFallback.Draw(canvas, title, rect.Left, baseline1, paint, color1, opacity);
                 }
             }
             else if (!allowScroll)
             {
                 // 不允许滚（通知的发送者）：退回省略号截断，别在任务栏上一直转。
                 FontFallback.Draw(canvas, FontFallback.Fit(full, face1, size1, maxWidth),
-                                  rect.Left, baseline1, paint, color1, 255);
+                                  rect.Left, baseline1, paint, color1, opacity);
             }
             else
             {
@@ -557,8 +560,8 @@ internal static class WidgetRenderer
                 float period = fullW + marqueeGap;
                 float scroll = TitleScrollOffset(full, fullW, maxWidth, marqueeGap, TitleMarqueeSpeed * scale);
                 float x0 = rect.Left - scroll;
-                FontFallback.Draw(canvas, full, x0, baseline1, paint, color1, 255);
-                FontFallback.Draw(canvas, full, x0 + period, baseline1, paint, color1, 255);
+                FontFallback.Draw(canvas, full, x0, baseline1, paint, color1, opacity);
+                FontFallback.Draw(canvas, full, x0 + period, baseline1, paint, color1, opacity);
             }
 
             if (!hasSecond || (line2.IsEmpty && !line2.Animating)) return;
@@ -584,7 +587,7 @@ internal static class WidgetRenderer
 
             if (!line2.Animating)
             {
-                DrawLyricText(canvas, main, rect.Left - mainScroll, baseline2, paint, color2, scanColor, 255, line2.Scan);
+                DrawLyricText(canvas, main, rect.Left - mainScroll, baseline2, paint, color2, scanColor, opacity, line2.Scan);
                 return;
             }
 
@@ -593,8 +596,8 @@ internal static class WidgetRenderer
             float ease = line2.Anim;
             float step = line2.Step * scale;
 
-            byte outAlpha = (byte)(255f * (1f - ease));
-            byte inAlpha = (byte)(255f * ease);
+            byte outAlpha = (byte)(opacity * (1f - ease));
+            byte inAlpha = (byte)(opacity * ease);
 
             if (outAlpha > 3)
             {
@@ -635,7 +638,7 @@ internal static class WidgetRenderer
     }
 
     private static void DrawButton(SKCanvas canvas, SKRect r, string action, SKColor fg, SKColor accent,
-                                   FrameLayout layout, string? hovered, bool playing = false)
+                                   FrameLayout? layout, string? hovered, bool playing = false)
     {
         // 不做 hover 底板（那个圆底很丑）：鼠标移上来给手型光标（WM_SETCURSOR）就够了，
         // 只把当前指向的那个图标染成主题色作为极轻的反馈。
@@ -688,7 +691,7 @@ internal static class WidgetRenderer
                 break;
         }
 
-        layout.Add(r, action);
+        layout?.Add(r, action);
     }
 
     /// <summary>画一个指向 dir（+1 右 / -1 左）的圆角三角。</summary>
@@ -716,31 +719,6 @@ internal static class WidgetRenderer
         canvas.DrawLine(cx - s * 0.42f, cy + s * 0.75f, cx - s * 0.42f, cy - s * 0.9f, stem);
         canvas.DrawLine(cx + s * 0.98f, cy + s * 0.45f, cx + s * 0.98f, cy - s * 1.2f, stem);
         canvas.DrawLine(cx - s * 0.42f, cy - s * 0.9f, cx + s * 0.98f, cy - s * 1.2f, stem);
-    }
-
-    private static void DrawBell(SKCanvas canvas, SKRect r, SKColor color)
-    {
-        float cx = r.MidX, cy = r.MidY;
-        float s = r.Width * 0.26f;
-        using var paint = new SKPaint
-        {
-            IsAntialias = true,
-            Color = color,
-            Style = SKPaintStyle.Stroke,
-            StrokeWidth = MathF.Max(1f, s * 0.30f),
-            StrokeCap = SKStrokeCap.Round,
-            StrokeJoin = SKStrokeJoin.Round,
-        };
-        using var path = new SKPath();
-        path.MoveTo(cx - s * 0.85f, cy + s * 0.42f);
-        path.LineTo(cx - s * 0.5f, cy - s * 0.15f);
-        path.LineTo(cx - s * 0.5f, cy - s * 0.55f);
-        path.QuadTo(cx, cy - s * 1.25f, cx + s * 0.5f, cy - s * 0.55f);
-        path.LineTo(cx + s * 0.5f, cy - s * 0.15f);
-        path.LineTo(cx + s * 0.85f, cy + s * 0.42f);
-        path.Close();
-        canvas.DrawPath(path, paint);
-        canvas.DrawCircle(cx, cy + s * 0.85f, s * 0.22f, paint);
     }
 
     private static float BaselineFor(SKPaint paint, float centerY)

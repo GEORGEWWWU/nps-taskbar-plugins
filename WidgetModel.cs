@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using NotchPeninsula.Plugins;
 using SkiaSharp;
 
 namespace NpsTaskbarWidget;
@@ -67,9 +68,7 @@ internal sealed class NoticeView
     public string AppName = "";
     public string Title = "";
     public string Body = "";
-    /// <summary>应用 AUMID：logo 由插件经 host.GetAppLogo 独立获取（四级解析 + 宿主缓存）。</summary>
-    public string Aumid = "";
-    public SKImage? Icon;
+    public ToastNotice? Source;
     public DateTime UntilLocal;
 }
 
@@ -264,16 +263,6 @@ internal sealed class Model
         return 1f - inv * inv * inv;
     }
 
-    // ---- 应用 logo 独立获取 ----
-    private Func<string?, SKBitmap?>? _logoResolver;
-
-    /// <summary>
-    /// 注入「AUMID → 应用 logo」解析器（实现为 host.GetAppLogo：四级解析 + 宿主统一缓存）。
-    /// 通知首帧时解析可能还没完成（返回 null），Snapshot 每次懒重取 —— 命中缓存的那一刻
-    /// 填进 NoticeView.Icon，之后不再调用（Copy 只发生一次）。
-    /// </summary>
-    public void SetLogoResolver(Func<string?, SKBitmap?>? resolver) => _logoResolver = resolver;
-
     public void PushNotice(NoticeView? notice)
     {
         lock (_lock)
@@ -311,12 +300,6 @@ internal sealed class Model
             var media = _media.Clone();
             media.LyricScan = KaraokeScan(now);
 
-            // 通知 logo 懒重取：首帧解析中（Icon=null）时每次快照再试一次，宿主缓存命中即填。
-            if (_notice != null && _notice.Icon == null
-                && !string.IsNullOrEmpty(_notice.Aumid))
-            {
-                if (_logoResolver?.Invoke(_notice.Aumid) is { } logo) _notice.Icon = SKImage.FromBitmap(logo);
-            }
             media.LyricAnim = LyricAnim(now);
             media.PrevLyric = _prevLyric;
             media.PrevLyricScan = _prevLyricScan;

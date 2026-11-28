@@ -30,6 +30,7 @@ internal sealed class TaskbarHost : IDisposable
 
     /// <summary>只在文字或扫光正在移动时重绘，约 30 帧/秒。</summary>
     private const uint AnimationPeriodMs = 33;
+    internal const int TransitionMs = 200;
 
     /// <summary>重新定位的最小间隔。定位涉及 SetWindowPos + 重算贴托盘位置，别做太勤。</summary>
     private const double RepositionIntervalSeconds = 1.5;
@@ -63,7 +64,7 @@ internal sealed class TaskbarHost : IDisposable
     private DateTime _lastReposition = DateTime.MinValue;
     private uint _timerMs = TimerPeriodMs;
     private long _lastClockMinute = -1;
-    private long _lastNoticeLogoAttempt;
+    private int _noticeIconRevision;
     private bool _lastLightTheme;
     private bool _framePresented;
     private (int Min, int Max) _verticalOffsetRange;
@@ -76,8 +77,11 @@ internal sealed class TaskbarHost : IDisposable
 
     /// <summary>上一帧用的那份快照。重绘节奏的判断直接复用它，省掉每次再克隆一份状态。</summary>
     private Snapshot? _lastSnapshot;
+    private Snapshot? _outgoing;
+    private long _transitionStart;
 
     private readonly Plan _plan = new();
+    private readonly Plan _outgoingPlan = new();
     private readonly FrameLayout _layout = new();
 
     // 双缓冲 GDI 资源
@@ -302,10 +306,8 @@ internal sealed class TaskbarHost : IDisposable
 
         var snap = snapshot ?? _model.Snapshot();
         if (!snap.Enabled) return;
-        WidgetRenderer.Build(_plan, snap, crossLogical, _mouseOver);
-
-        int winW = (int)MathF.Ceiling((vertical ? _plan.H : _plan.W) * scale);
-        int winH = (int)MathF.Ceiling((vertical ? _plan.W : _plan.H) * scale);
+        BuildPlans(snap);
+        var (winW, winH) = FrameSize();
 
         // 父窗口 client 坐标系中的任务栏原点（有些配置下 client 原点不是 (0,0)）
         var org = new Native.POINT { X = tb.Left, Y = tb.Top };
@@ -351,7 +353,7 @@ internal sealed class TaskbarHost : IDisposable
 
         // 撞到任务栏边界就把偏移一起收回来：否则继续点只会累加一堆「点了却没动」的数，
         // 回头反向点还得先点回这些看不见的量。
-        if (clamped != desired)
+        if (clamped != desired && _outgoing == null)
             _model.Offset = (int)MathF.Round((clamped - basePos) / scale);
 
         primaryPos = clamped;
@@ -403,6 +405,8 @@ internal sealed class TaskbarHost : IDisposable
         _trackingLeave = _mouseOver = false;
         _hovered = null;
         _framePresented = false;
+        _outgoing = null;
+        _lastSnapshot = null;
         Interlocked.Exchange(ref _redrawPending, 0);
         _hwnd = CreateWindow();
         if (_hwnd == IntPtr.Zero) return;
@@ -421,6 +425,18 @@ internal sealed class TaskbarHost : IDisposable
         if (_hwnd == IntPtr.Zero || !Native.IsWindow(_hwnd)) return;
 
         var snap = _model.Snapshot();
+        long now = Environment.TickCount64;
+        if (_lastSnapshot is { Enabled: true } previous && snap.Enabled && !SameView(previous, snap))
+        {
+            var outgoing = _outgoing;
+            // 快速反向切换时交换前后画面，让当前透明度连续。
+            if (outgoing != null && SameView(outgoing, snap))
+                _transitionStart = now - (TransitionMs - Math.Clamp(now - _transitionStart, 0, TransitionMs));
+            else
+                _transitionStart = now;
+            _outgoing = previous;
+        }
+        if (now - _transitionStart >= TransitionMs || !snap.Enabled) _outgoing = null;
         _lastSnapshot = snap;
         _framePresented = false;
         if (!snap.Enabled)
@@ -431,7 +447,7 @@ internal sealed class TaskbarHost : IDisposable
             return;
         }
 
-        WidgetRenderer.Build(_plan, snap, _crossLogical, _mouseOver);
+        BuildPlans(snap);
         var (winW, winH) = FrameSize();
         if (winW != _bufW || winH != _bufH)
         {
@@ -448,9 +464,22 @@ internal sealed class TaskbarHost : IDisposable
         {
             _lastLightTheme = Theme.IsLight();
             _lastClockMinute = DateTime.Now.Ticks / TimeSpan.TicksPerMinute;
-            _lastNoticeLogoAttempt = Environment.TickCount64;
+            _noticeIconRevision = ToastVisual.IconRevision(snap.Notice);
             canvas.Clear(SKColors.Transparent);
-            WidgetRenderer.Draw(canvas, _plan, snap, _scale, _vertical, _layout, _hovered, _mouseOver);
+            if (_outgoing is { } outgoing)
+            {
+                float progress = Math.Clamp((now - _transitionStart) / (float)TransitionMs, 0f, 1f);
+                progress = progress * progress * (3f - 2f * progress);
+                byte incomingOpacity = (byte)MathF.Round(255f * progress);
+                if (incomingOpacity < 255)
+                    WidgetRenderer.Draw(canvas, _outgoingPlan, outgoing, _scale, _vertical, null, null, _mouseOver,
+                                        (byte)(255 - incomingOpacity), ViewOffset(_outgoingPlan));
+                if (incomingOpacity > 0)
+                    WidgetRenderer.Draw(canvas, _plan, snap, _scale, _vertical, _layout, _hovered, _mouseOver,
+                                        incomingOpacity, ViewOffset(_plan));
+                else _layout.Clear();
+            }
+            else WidgetRenderer.Draw(canvas, _plan, snap, _scale, _vertical, _layout, _hovered, _mouseOver);
             canvas.Flush();
         }
         catch (Exception ex)
@@ -482,9 +511,28 @@ internal sealed class TaskbarHost : IDisposable
 
     private bool _blitFailedLogged;
 
+    private static bool SameView(Snapshot first, Snapshot second)
+    {
+        if (first.Notice is { } notice)
+            return second.Notice is { } next && (ReferenceEquals(notice, next)
+                || (notice.NoticeId != 0 && notice.NoticeId == next.NoticeId));
+        return second.Notice == null && first.HasMedia == second.HasMedia;
+    }
+
+    private void BuildPlans(Snapshot snap)
+    {
+        WidgetRenderer.Build(_plan, snap, _crossLogical, _mouseOver);
+        if (_outgoing is { } outgoing)
+            WidgetRenderer.Build(_outgoingPlan, outgoing, _crossLogical, _mouseOver);
+    }
+
+    private float FrameWidth => _outgoing == null ? _plan.W : Math.Max(_plan.W, _outgoingPlan.W);
+
+    private float ViewOffset(Plan plan) => (FrameWidth - plan.W) * _scale * (_model.Position / 2f);
+
     private (int Width, int Height) FrameSize()
-        => (Math.Max(8, (int)MathF.Ceiling((_vertical ? _plan.H : _plan.W) * _scale)),
-            Math.Max(8, (int)MathF.Ceiling((_vertical ? _plan.W : _plan.H) * _scale)));
+        => (Math.Max(8, (int)MathF.Ceiling((_vertical ? _plan.H : FrameWidth) * _scale)),
+            Math.Max(8, (int)MathF.Ceiling((_vertical ? FrameWidth : _plan.H) * _scale)));
 
     private bool EnsureBuffer(int w, int h)
     {
@@ -666,8 +714,7 @@ internal sealed class TaskbarHost : IDisposable
         var now = DateTime.Now;
         bool clockChanged = _plan.Mode == Plan.Kind.Standby && _lastClockMinute != now.Ticks / TimeSpan.TicksPerMinute;
         bool noticeChanged = snap?.Notice is { } notice
-            && (now >= notice.UntilLocal || (notice.Icon == null && !string.IsNullOrEmpty(notice.Aumid)
-                && Environment.TickCount64 - _lastNoticeLogoAttempt >= TimerPeriodMs));
+            && (now >= notice.UntilLocal || _noticeIconRevision != ToastVisual.IconRevision(notice));
         bool themeChanged = reposition && _lastLightTheme != Theme.IsLight();
         if (!_framePresented || geometryChanged || hoverChanged || clockChanged || noticeChanged || themeChanged
             || NeedsAnimation())
@@ -690,6 +737,7 @@ internal sealed class TaskbarHost : IDisposable
 
     private bool NeedsAnimation()
     {
+        if (_outgoing != null) return true;
         if (_lastSnapshot is not { Enabled: true } snap || _plan.Mode != Plan.Kind.Media) return false;
         return _plan.NeedsScroll || _plan.Line2.Animating
             || (snap.Media.IsPlaying && !_plan.Line2.IsEmpty && _plan.Line2.Scan is >= 0f and < 1f);
@@ -776,7 +824,7 @@ internal sealed class TaskbarHost : IDisposable
             case "playpause": Transport(m => m.TogglePlayPause()); break;
             case "next": Transport(m => m.Next()); break;
             case "cover": OpenPlaybackApp(); break;
-            case "notice": _model.PushNotice(null); Redraw(); break;
+            case "notice": _model.PushNotice(null); Redraw(); UpdateTimerTempo(); break;
         }
     }
 

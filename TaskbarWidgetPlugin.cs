@@ -78,12 +78,6 @@ public sealed class TaskbarWidgetPlugin : INotchPlugin, IDisposable
             try { _host?.DisableSelf(); }
             catch (Exception ex) { Log.Warn("[TaskbarWidget] 请求宿主禁用失败: " + ex.Message); }
         });
-        // 通知 logo 独立获取：走宿主四级解析 + 统一缓存（与岛内 Toast 同源），插件侧懒重取。
-        _model.SetLogoResolver(aumid =>
-        {
-            try { return _host?.GetAppLogo(aumid); }
-            catch { return null; }   // 老宿主没有这个成员：退回占位图
-        });
         _host2.Start();
 
         // ---- 订阅宿主数据 ----
@@ -210,9 +204,8 @@ public sealed class TaskbarWidgetPlugin : INotchPlugin, IDisposable
                 AppName = n.AppName,
                 Title = n.Title,
                 Body = n.Body,
-                Aumid = n.Aumid ?? "",
-                Icon = Decode(n.IconPng),   // 宿主不再推 logo 位图（null）：由 Snapshot 懒取 host.GetAppLogo
-                UntilLocal = DateTime.Now.AddSeconds(5),
+                Source = n,
+                UntilLocal = DateTime.Now + ToastVisual.DisplayTime(n),
             };
 
             _model.PushNotice(notice);
