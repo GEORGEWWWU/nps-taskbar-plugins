@@ -382,22 +382,23 @@ internal static class WidgetRenderer
 
         // ---- 两行：① 歌手 - 歌名　② 歌词 ----
         float infoW = plan.InfoWidth * scale;
-        float reserve = m.HasTimeline ? 5f * scale : 0f;
-        var textRect = new SKRect(x, pad * 0.3f, x + infoW, plan.H * scale - pad * 0.3f - reserve);
+        float barH = 2f * scale;
+        float barTop = coverRect.Bottom - barH;
+        float textBottom = m.HasTimeline ? barTop - scale : plan.H * scale - pad * 0.3f;
+        var textRect = new SKRect(x, pad * 0.3f, x + infoW, textBottom);
 
         DrawTwoLines(canvas, scale, textRect,
             plan.Line1Size * scale, fg,
             m.Title, m.Artist, sub,
             plan.TwoLines ? plan.Line2Size * scale : 0f, sub, fg,
             plan.Line2,
-            infoW, reserveSecondLine: plan.Line2Size > 0f);
+            infoW, reserveSecondLine: plan.Line2Size > 0f,
+            lineGap: m.HasTimeline ? 0.5f : LineGap);
 
         // ---- 时间轴（很细一条）----
         if (m.HasTimeline)
         {
-            float barH = 2f * scale;
-            float cy = plan.H * scale - pad * 0.3f - barH * 0.5f;
-            var trackRect = new SKRect(x, cy - barH / 2f, x + infoW, cy + barH / 2f);
+            var trackRect = new SKRect(x, barTop, x + infoW, coverRect.Bottom);
             using (var track = new SKPaint { IsAntialias = true, Color = light ? new SKColor(0, 0, 0, 34) : new SKColor(255, 255, 255, 40) })
                 canvas.DrawRoundRect(trackRect, barH / 2f, barH / 2f, track);
 
@@ -481,7 +482,8 @@ internal static class WidgetRenderer
                                      string title, string? dimPrefix, SKColor prefixColor,
                                      float size2, SKColor color2, SKColor scanColor,
                                      Line2Spec line2,
-                                     float maxWidth, bool allowScroll = true, bool reserveSecondLine = false)
+                                     float maxWidth, bool allowScroll = true, bool reserveSecondLine = false,
+                                     float lineGap = LineGap)
     {
         // 共享画笔：本方法每帧都跑（扫光 30fps 时也一样），每次 new 一支画笔是无谓的原生分配。
         // 所有绘制都显式设置 Typeface / Color，不会被上一帧的状态污染。
@@ -509,7 +511,7 @@ internal static class WidgetRenderer
                 h2 = fm2.Descent - fm2.Ascent;
             }
 
-            float gap = LineGap * scale;
+            float gap = lineGap * scale;
             float total = h1 + (hasSecond ? gap + h2 : 0f);
             float y = rect.MidY - total / 2f;
 
