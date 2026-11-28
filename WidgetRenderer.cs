@@ -300,13 +300,13 @@ internal static class WidgetRenderer
         var accent = new SKColor(0x4C, 0xC2, 0xFF);
 
         // 悬停填一层随主题变化的淡色，保留底下的任务栏材质。
-        // 其余时候保留低 alpha，减少分层窗口因透明像素收不到鼠标消息的情况。
         var box = new SKRect(0, 0, w, h);
-        var bg = mouseOver
-            ? (light ? new SKColor(0, 0, 0, 20) : new SKColor(255, 255, 255, 26))
-            : fg.WithAlpha(6);
-        using var bgPaint = new SKPaint { IsAntialias = true, Color = bg };
-        canvas.DrawRoundRect(box, r, r, bgPaint);
+        if (mouseOver)
+        {
+            var bg = light ? new SKColor(0, 0, 0, 20) : new SKColor(255, 255, 255, 26);
+            using var bgPaint = new SKPaint { IsAntialias = true, Color = bg };
+            canvas.DrawRoundRect(box, r, r, bgPaint);
+        }
 
         switch (plan.Mode)
         {

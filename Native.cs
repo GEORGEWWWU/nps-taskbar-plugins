@@ -40,6 +40,7 @@ internal static class Native
     // ---- 其它 ----
     internal const int SW_HIDE = 0;
     internal const int SW_SHOWNA = 8;
+    internal const int SW_RESTORE = 9;
     internal const int MONITOR_DEFAULTTONEAREST = 2;
     internal const int WM_DPICHANGED = 0x02E0;
     internal const int WM_DISPLAYCHANGE = 0x007E;
@@ -231,6 +232,21 @@ internal static class Native
 
     [DllImport("user32.dll", SetLastError = true)]
     internal static extern IntPtr GetParent(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr WindowFromPoint(POINT point);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool IsChild(IntPtr parent, IntPtr child);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool IsIconic(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool ShowWindowAsync(IntPtr hwnd, int command);
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

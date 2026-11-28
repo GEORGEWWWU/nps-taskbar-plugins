@@ -109,6 +109,7 @@ internal sealed class Model
     // ---- 配置（持久化在宿主的注册表设置里）----
     private int _position = 2;          // 0=任务栏开头 1=居中 2=任务栏末尾
     private int _offset;                // 在 Position 基础上的左右微调（逻辑像素，正 = 向任务栏末尾方向）
+    private int _verticalOffset;        // 屏幕上下微调（物理像素，正 = 向下）
     private int _controlsMode = ControlsAlways; // 媒体控件：0=隐藏 2=常显 3=仅悬停
     private bool _showLyrics = true;
     private bool _enabled = true;       // 右键「关闭组件」用
@@ -135,6 +136,11 @@ internal sealed class Model
     {
         get { lock (_lock) return _offset; }
         set { lock (_lock) _offset = Math.Clamp(value, -OffsetLimit, OffsetLimit); }
+    }
+    public int VerticalOffset
+    {
+        get { lock (_lock) return _verticalOffset; }
+        set { lock (_lock) _verticalOffset = Math.Clamp(value, -OffsetLimit, OffsetLimit); }
     }
     public int ControlsMode
     {

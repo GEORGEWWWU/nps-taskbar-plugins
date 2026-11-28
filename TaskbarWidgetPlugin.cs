@@ -57,6 +57,7 @@ public sealed class TaskbarWidgetPlugin : INotchPlugin, IDisposable
         // ---- 读取持久化配置 ----
         _model.Position = ParseInt(host.GetSetting("position", "2"), 2, 0, 2);
         _model.Offset = ParseInt(host.GetSetting("offset", "0"), 0, -Model.OffsetLimit, Model.OffsetLimit);
+        _model.VerticalOffset = ParseInt(host.GetSetting("verticalOffset", "0"), 0, -Model.OffsetLimit, Model.OffsetLimit);
         // controls：0=隐藏 2=常显 3=仅悬停。旧版只有 "1"（显示，但必须悬停才展开）——
         // 那一档实际很难点，所以 "1" 现在归到常显；想要旧观感可在右键菜单切到「仅悬停」。
         _model.ControlsMode = Model.NormalizeControlsMode(ParseInt(host.GetSetting("controls", "2"), 2, 0, 3));
@@ -261,6 +262,7 @@ public sealed class TaskbarWidgetPlugin : INotchPlugin, IDisposable
         {
             host.SetSetting("position", _model.Position.ToString());
             host.SetSetting("offset", _model.Offset.ToString());
+            host.SetSetting("verticalOffset", _model.VerticalOffset.ToString());
             host.SetSetting("controls", _model.ControlsMode.ToString());
             host.SetSetting("lyrics", _model.ShowLyrics ? "1" : "0");
             // 不再写 "enabled"：它会让「关闭 → 重新启用」变成单向操作（详见 Initialize 的注释）。

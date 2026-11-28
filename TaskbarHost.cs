@@ -34,7 +34,7 @@ internal sealed class TaskbarHost : IDisposable
     /// <summary>重新定位的最小间隔。定位涉及 SetWindowPos + 重算贴托盘位置，别做太勤。</summary>
     private const double RepositionIntervalSeconds = 1.5;
 
-    /// <summary>只在 Windows 未成功追踪离开消息时轮询鼠标。</summary>
+    /// <summary>透明区域不会收到鼠标消息，停在空白区域时按坐标探测悬停。</summary>
     private const uint HoverPollMs = 50;
     private const int WmAppRedraw = Native.WM_APP + 1;
     private const int WmAppPositioned = Native.WM_APP + 2;
@@ -66,6 +66,7 @@ internal sealed class TaskbarHost : IDisposable
     private long _lastNoticeLogoAttempt;
     private bool _lastLightTheme;
     private bool _framePresented;
+    private (int Min, int Max) _verticalOffsetRange;
 
     /// <summary>
     /// 首次挂载成功的时刻。启动后 3 秒内 explorer 的任务栏还在重建 / 挪位，
@@ -356,7 +357,9 @@ internal sealed class TaskbarHost : IDisposable
         primaryPos = clamped;
 
         int x = org.X + (vertical ? crossPos : primaryPos);
-        int y = org.Y + (vertical ? primaryPos : crossPos);
+        int baseY = vertical ? primaryPos : crossPos;
+        _verticalOffsetRange = (-baseY, Math.Max(0, tbH - winH) - baseY);
+        int y = org.Y + baseY + Math.Clamp(_model.VerticalOffset, _verticalOffsetRange.Min, _verticalOffsetRange.Max);
 
         // HWND_TOP + 不传 SWP_NOZORDER：任务栏的 XAML 内容层会盖住整条任务栏，
         // 不置顶的话组件会被它挡在后面（FluentFlyout 原注释）。
@@ -659,7 +662,7 @@ internal sealed class TaskbarHost : IDisposable
         var snap = _lastSnapshot;
         if (snap is { Enabled: false }) return;
 
-        bool hoverChanged = (_mouseOver && !_trackingLeave || reposition) && UpdateHoverFromCursor();
+        bool hoverChanged = (!_trackingLeave || reposition) && UpdateHoverFromCursor();
         var now = DateTime.Now;
         bool clockChanged = _plan.Mode == Plan.Kind.Standby && _lastClockMinute != now.Ticks / TimeSpan.TicksPerMinute;
         bool noticeChanged = snap?.Notice is { } notice
@@ -678,7 +681,7 @@ internal sealed class TaskbarHost : IDisposable
     private void UpdateTimerTempo()
     {
         uint period = NeedsAnimation() ? AnimationPeriodMs
-                    : _mouseOver && !_trackingLeave ? HoverPollMs
+                    : _lastSnapshot is { Enabled: true } && !_trackingLeave ? HoverPollMs
                     : TimerPeriodMs;
         if (_timerMs == period || _hwnd == IntPtr.Zero) return;
         if (Native.SetTimer(_hwnd, new UIntPtr(TimerId), period, IntPtr.Zero) != UIntPtr.Zero)
@@ -725,6 +728,12 @@ internal sealed class TaskbarHost : IDisposable
 
         // 圆角透明像素和悬停展开时的重排可能触发误报，按当前窗口矩形复核。
         bool inside = pt.X >= rect.Left && pt.X < rect.Right && pt.Y >= rect.Top && pt.Y < rect.Bottom;
+        if (inside)
+        {
+            IntPtr hitWindow = Native.WindowFromPoint(pt);
+            inside = hitWindow == _hwnd || hitWindow == _taskbar
+                || (hitWindow != IntPtr.Zero && Native.IsChild(_taskbar, hitWindow));
+        }
         return SetHover(inside, pt.X - rect.Left, pt.Y - rect.Top);
     }
 
@@ -766,7 +775,7 @@ internal sealed class TaskbarHost : IDisposable
             case "prev": Transport(m => m.Previous()); break;
             case "playpause": Transport(m => m.TogglePlayPause()); break;
             case "next": Transport(m => m.Next()); break;
-            case "cover": Transport(m => m.OpenCurrentApp()); break;
+            case "cover": OpenPlaybackApp(); break;
             case "notice": _model.PushNotice(null); Redraw(); break;
         }
     }
@@ -784,6 +793,22 @@ internal sealed class TaskbarHost : IDisposable
         }
     }
 
+    private void OpenPlaybackApp()
+    {
+        var media = _model.Snapshot().Media;
+        if (!media.IsActive || string.IsNullOrWhiteSpace(media.AppId)) return;
+        if (PlaybackAppLauncher.TryOpen(media.AppId)) return;
+        Transport(m => m.OpenCurrentApp());
+        _log($"已交由宿主尝试打开媒体应用「{media.AppId}」");
+    }
+
+    private void AdjustVerticalOffset(int step)
+    {
+        int current = Math.Clamp(_model.VerticalOffset, _verticalOffsetRange.Min, _verticalOffsetRange.Max);
+        _model.VerticalOffset = Math.Clamp(current + step, _verticalOffsetRange.Min, _verticalOffsetRange.Max);
+        _onSettingsChanged?.Invoke();
+    }
+
     // ======================= 右键菜单 =======================
 
     private void ShowContextMenu()
@@ -794,7 +819,8 @@ internal sealed class TaskbarHost : IDisposable
             hMenu = Native.CreatePopupMenu();
             if (hMenu == IntPtr.Zero) return;
 
-            bool playing = _model.Snapshot().Media.IsPlaying;
+            var media = _model.Snapshot().Media;
+            bool playing = media.IsPlaying;
 
             Native.AppendMenuW(hMenu, Native.MF_STRING, new UIntPtr(1), playing ? "暂停" : "播放");
             Native.AppendMenuW(hMenu, Native.MF_STRING, new UIntPtr(2), "上一曲");
@@ -808,6 +834,7 @@ internal sealed class TaskbarHost : IDisposable
 
             // ---- 位置微调子菜单：在当前位置基础上左右挪 ----
             int offset = _model.Offset;
+            int verticalOffset = _model.VerticalOffset;
             IntPtr hAdjust = Native.CreatePopupMenu();
             if (hAdjust != IntPtr.Zero)
             {
@@ -818,8 +845,11 @@ internal sealed class TaskbarHost : IDisposable
                 Native.AppendMenuW(hAdjust, Native.MF_STRING, new UIntPtr(13), "◀    向左移 10 px");
                 Native.AppendMenuW(hAdjust, Native.MF_STRING, new UIntPtr(14), "▶    向右移 10 px");
                 Native.AppendMenuW(hAdjust, Native.MF_STRING, new UIntPtr(18), "▶▶  向右移 50 px");
+                Native.AppendMenuW(hAdjust, Native.MF_STRING, new UIntPtr(25), "▲    向上移 2 px");
+                Native.AppendMenuW(hAdjust, Native.MF_STRING, new UIntPtr(26), "▼    向下移 2 px");
                 Native.AppendMenuW(hAdjust, Native.MF_SEPARATOR, UIntPtr.Zero, null);
-                Native.AppendMenuW(hAdjust, Native.MF_STRING | (offset == 0 ? Native.MF_GRAYED : 0), new UIntPtr(15), "偏移归零");
+                Native.AppendMenuW(hAdjust, Native.MF_STRING | Native.MF_GRAYED, new UIntPtr(27), $"上下偏移：{verticalOffset:+0;-0;0} px");
+                Native.AppendMenuW(hAdjust, Native.MF_STRING | (offset == 0 && verticalOffset == 0 ? Native.MF_GRAYED : 0), new UIntPtr(15), "偏移归零");
 
                 Native.AppendMenuW(hMenu, Native.MF_POPUP,
                     new UIntPtr(unchecked((ulong)hAdjust.ToInt64())), "位置微调");
@@ -841,7 +871,8 @@ internal sealed class TaskbarHost : IDisposable
             Native.AppendMenuW(hMenu, Native.MF_STRING | (_model.ShowLyrics ? Native.MF_CHECKED : 0), new UIntPtr(21), "显示歌词行");
             Native.AppendMenuW(hMenu, Native.MF_SEPARATOR, UIntPtr.Zero, null);
 
-            Native.AppendMenuW(hMenu, Native.MF_STRING, new UIntPtr(30), "打开正在播放的应用");
+            Native.AppendMenuW(hMenu, Native.MF_STRING | (media.IsActive && !string.IsNullOrWhiteSpace(media.AppId) ? 0 : Native.MF_GRAYED),
+                new UIntPtr(30), "打开正在播放的应用");
             Native.AppendMenuW(hMenu, Native.MF_SEPARATOR, UIntPtr.Zero, null);
             Native.AppendMenuW(hMenu, Native.MF_STRING, new UIntPtr(40), "关闭组件（在插件中心重新启用可恢复）");
 
@@ -884,14 +915,16 @@ internal sealed class TaskbarHost : IDisposable
             case 14: _model.Offset += 10; _onSettingsChanged?.Invoke(); break;
             case 17: _model.Offset -= 50; _onSettingsChanged?.Invoke(); break;
             case 18: _model.Offset += 50; _onSettingsChanged?.Invoke(); break;
-            case 15: _model.Offset = 0; _onSettingsChanged?.Invoke(); break;
+            case 15: _model.Offset = _model.VerticalOffset = 0; _onSettingsChanged?.Invoke(); break;
+            case 25: AdjustVerticalOffset(-2); break;
+            case 26: AdjustVerticalOffset(2); break;
 
             case 22: _model.ControlsMode = Model.ControlsAlways; _onSettingsChanged?.Invoke(); break;
             case 23: _model.ControlsMode = Model.ControlsHover; _onSettingsChanged?.Invoke(); break;
             case 24: _model.ControlsMode = Model.ControlsHidden; _onSettingsChanged?.Invoke(); break;
             case 21: _model.ShowLyrics = !_model.ShowLyrics; _onSettingsChanged?.Invoke(); break;
 
-            case 30: Transport(m => m.OpenCurrentApp()); break;
+            case 30: OpenPlaybackApp(); return;
 
             case 40:
                 // 只把自己的窗口先收掉（宿主卸载还有一小段），**不写任何设置**：
